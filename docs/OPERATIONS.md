@@ -81,8 +81,11 @@ Projet `firmo`, configs `stg` et `prd`. Les clés personnelles (OpenAI…) sont 
   `moneroo` dans la console (Configuration → Canaux et paiement).
 - **Chariow** (paiement de l'abonnement, activation automatique). La console l'affiche aussi
   (Paiements → « Paiement de l'abonnement : Chariow ») avec l'adresse à copier et les avis reçus :
-  1. Produit au prix de l'offre dans la boutique (v1 : `prd_s1bcdqkm`, 2 000 F CFA) ; son
-     identifiant va dans la version d'offre (console → Offres → Produit Chariow).
+  1. Produit de type **Licences** au prix de l'offre dans la boutique ; son identifiant va dans la
+     version d'offre (console → Offres → Produit Chariow). Pas « Services » ni « Coaching » : l'API
+     de paiement les refuse ; pas « Fichiers » : un second achat (renouvellement) est bloqué
+     (`already_purchased`). La clé de licence générée n'est pas utilisée. URL de redirection du
+     produit : vide (Firmo envoie la sienne à chaque paiement, elle remplace la page de Chariow).
   2. Chariow → Automatisations → Pulses → Nouveau Pulse : URL
      `https://firmo.kete.digital/v1/billing/webhooks/chariow` (staging :
      `https://firmo-staging.kete.digital/v1/billing/webhooks/chariow`), événement « Vente réussie »
