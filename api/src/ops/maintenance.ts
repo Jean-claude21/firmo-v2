@@ -1,5 +1,9 @@
 import type pg from "pg";
 import type { ObjectStore } from "../lib/storage.js";
+import { msUntilNextHour } from "../worker/worker.js";
+
+/** Heure (UTC) du passage quotidien de purge des médias sources. */
+const MEDIA_PURGE_HOUR_UTC = 3;
 
 // Tâches de fond de la spec 014 : relais des événements vers Umami (P-80, décision du porteur) et suppression des
 // médias sources après la durée réglée (P-81). Chaque fournisseur est derrière une interface.
@@ -85,12 +89,22 @@ export function startMaintenance(opts: { pool: pg.Pool; files: ObjectStore; sink
       opts.log(`maintenance ${name} en échec`, error);
     }
   };
-  if (opts.sink) {
-    const sink = opts.sink;
-    // Par lot, toutes les heures : chaque passage réveille la base (LEARNINGS-BASES-SERVERLESS.md).
-    timers.push(setInterval(safe("analytics", () => relayAnalytics(opts.pool, sink)), 60 * 60_000));
-  }
-  timers.push(setInterval(safe("media", () => purgeMedia(opts.pool, opts.files)), 24 * 60 * 60_000));
-  for (const t of timers) t.unref();
-  return () => timers.forEach(clearInterval);
+  // Un seul réveil par heure, à l'heure pile, partagé avec le worker (LEARNINGS-BASES-SERVERLESS.md) :
+  // relais des mesures par lot à chaque heure, purge des médias une fois par jour (03 h UTC).
+  const tick = async () => {
+    if (opts.sink) {
+      const sink = opts.sink;
+      await safe("analytics", () => relayAnalytics(opts.pool, sink))();
+    }
+    if (new Date().getUTCHours() === MEDIA_PURGE_HOUR_UTC) await safe("media", () => purgeMedia(opts.pool, opts.files))();
+  };
+  const first = setTimeout(() => {
+    void tick();
+    const every = setInterval(() => void tick(), 60 * 60_000);
+    every.unref();
+    timers.push(every);
+  }, msUntilNextHour());
+  first.unref();
+  timers.push(first);
+  return () => timers.forEach((t) => { clearTimeout(t); clearInterval(t); });
 }

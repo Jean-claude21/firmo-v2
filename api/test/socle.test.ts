@@ -1,9 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { httpErrors } from "../src/lib/errors.js";
 import { newToken, sessionSigner, tokenHash } from "../src/lib/session.js";
 import type { PortalSessionStore } from "../src/routes/portal-session.js";
-import { type Job, type JobStore, PermanentJobError, Worker } from "../src/worker/worker.js";
+import { type Job, type JobStore, msUntilNextHour, PermanentJobError, Worker } from "../src/worker/worker.js";
 
 const SECRET = "s".repeat(40);
 
@@ -157,5 +157,30 @@ describe("worker", () => {
       { id: "2", retry: false },
       { id: "3", retry: false },
     ]);
+  });
+
+  it("file vide : ne réinterroge pas la base avant l'heure pile (Neon peut dormir)", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-02T22:45:00Z"));
+    try {
+      let claims = 0;
+      const store: JobStore = { ...memoryStore([]).store, claim: async () => { claims += 1; return []; }, nextDueIn: async () => null };
+      const worker = new Worker(store, { name: "t", concurrency: 1 });
+      worker.start();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(claims).toBe(1);
+      await vi.advanceTimersByTimeAsync(14 * 60_000); // 22:59 : toujours rien
+      expect(claims).toBe(1);
+      await vi.advanceTimersByTimeAsync(2 * 60_000); // 23:01 : un seul passage à l'heure pile
+      expect(claims).toBe(2);
+      await worker.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("l'heure pile suivante (+ 5 s), quel que soit le moment", () => {
+    expect(msUntilNextHour(new Date("2026-12-02T22:45:00Z"))).toBe(15 * 60_000 + 5_000);
+    expect(msUntilNextHour(new Date("2026-12-02T23:00:00Z"))).toBe(60 * 60_000 + 5_000);
   });
 });

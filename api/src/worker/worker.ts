@@ -45,11 +45,13 @@ export function pgJobStore(pool: pg.Pool): JobStore {
       await pool.query("select app.fail_job($1, $2, $3)", [id, error, retry]);
     },
     async nextDueIn() {
+      // Pas de greatest() en SQL : greatest(0, NULL) vaut 0, et une file vide passait pour « une tâche
+      // due maintenant » ; le worker réinterrogeait la base chaque seconde et Neon ne dormait plus.
       const r = await pool.query<{ ms: string | null }>(
-        "select greatest(0, extract(epoch from min(run_at) - now()) * 1000)::bigint::text as ms from public.jobs where status = 'pending'",
+        "select (extract(epoch from min(run_at) - now()) * 1000)::bigint::text as ms from public.jobs where status = 'pending'",
       );
       const ms = r.rows[0]?.ms;
-      return ms == null ? null : Number(ms);
+      return ms == null ? null : Math.max(0, Number(ms));
     },
     async enqueue(kind, payload, dedupeKey, runAt) {
       const r = await pool.query<{ id: string | null }>(
@@ -59,6 +61,16 @@ export function pgJobStore(pool: pg.Pool): JobStore {
       return r.rows[0]?.id ?? null;
     },
   };
+}
+
+/**
+ * Millisecondes jusqu'à la prochaine heure pile (+ 5 s de marge). Tous les réveils planifiés tombent
+ * à :00 pour partager un seul réveil de la base (LEARNINGS-BASES-SERVERLESS.md).
+ */
+export function msUntilNextHour(now: Date = new Date()): number {
+  const next = new Date(now);
+  next.setUTCMinutes(60, 5, 0);
+  return next.getTime() - now.getTime();
 }
 
 export interface WorkerOptions {
@@ -151,12 +163,12 @@ export class Worker {
   }
 
   /**
-   * Le prochain passage : à l'échéance de la prochaine tâche, au plus tard dans `pollMs` (une heure
-   * par défaut). Entre deux, rien ne lit la base : Neon peut dormir. Une tâche créée par ce
-   * processus réveille le worker tout de suite (`wake`).
+   * Le prochain passage : à l'échéance de la prochaine tâche, au plus tard à la prochaine heure pile
+   * (ou dans `pollMs` s'il est donné). Entre deux, rien ne lit la base : Neon peut dormir. Une tâche
+   * créée par ce processus réveille le worker tout de suite (`wake`).
    */
   private async nextDelay(): Promise<number> {
-    const ceiling = this.options.pollMs ?? 60 * 60_000;
+    const ceiling = this.options.pollMs ?? msUntilNextHour();
     const due = await this.store.nextDueIn?.().catch(() => null);
     return due == null ? ceiling : Math.min(Math.max(due, 1000), ceiling);
   }
